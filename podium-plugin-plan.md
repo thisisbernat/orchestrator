@@ -1,6 +1,6 @@
 # Claude Code `podium` Plugin — Implementation Plan
 
-Status: **Revised Plan (post-review, not yet built)**
+Status: **Phase 0 Eval Failed — Phase 1 On Hold (2026-12-24)**
 Target harness: Claude Code `2.1.357`
 
 ## 1. Phase 0: Eval Gate (Run Before Building Full Plugin)
@@ -40,6 +40,43 @@ Global `CLAUDE.md` grants standing permission to commit and push, and each task 
   - **Path 2 — Speed or context:** costs **at most 10% more** than plain Opus, and at least one of:
     - At least **20% faster in total**, and faster on most tasks.
     - Plain Opus had to compact on a long task and the delegated arm didn't (if plain Opus doesn't hit auto-compaction on either long task, treat this branch as untested and judge the gate on cost and speed only).
+
+### Phase 0 Results (2026-12-24 — FAIL, Hold Phase 1)
+
+Ran the full 16-run benchmark (4 tasks × 2 arms × 2 interleaved runs, fresh throwaway clones with `origin` removed, pre-written acceptance checks verified red-before-green, `--permission-mode bypassPermissions`, `claude -p --output-format json`) after a pilot iteration tightened `protocol.md` so Opus dispatched `Explore(haiku)` first and avoided double-reading full files before briefing `podium:executor`.
+
+All 8 Podium runs achieved **100% delegation compliance** (`0` main-thread write-Bash calls vs. `60` subagent write-Bash calls; every Podium run dispatched `1` `Explore(haiku)` + `1` `podium:executor`).
+
+#### Per-Task Averages (2 runs per arm)
+
+| Task | Size | Opus Cost | Podium Cost | Cost Δ | Opus Wall | Podium Wall | Wall Δ | Opus Peak Ctx | Podium Peak Ctx | Ctx Δ | Checks (Opus / Podium) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `t1-fcli-clock-summary` (`fcli` @ `f65af3ec34`) | Std | `$0.938` | `$0.941` | `+0.4%` | `102.9s` | `176.1s` | `+71.1%` | `92,800` | `65,164` | `-29.8%` | `10/10` / `10/10` |
+| `t2-tcli-read-export` (`tcli` @ `7eb4de4dbb`) | Std | `$0.852` | `$0.898` | `+5.4%` | `131.6s` | `204.1s` | `+55.1%` | `78,106` | `65,142` | `-16.6%` | `10/10` / `10/10` |
+| `t3-builder-board-keyboard-nudge` (`011h.builder` @ `ae712f2285`) | Long | `$2.667` | `$2.081` | `-22.0%` | `482.4s` | `800.2s` | `+65.9%` | `213,831` | `105,722` | `-50.6%` | `12/12` / `11/12`\* |
+| `t4-builder-budget-anomaly-panel` (`011h.builder` @ `ae712f2285`) | Long | `$2.354` | `$2.529` | `+7.4%` | `542.8s` | `958.0s` | `+76.5%` | `187,700` | `115,236` | `-38.6%` | `12/12` / `12/12` |
+| **Total (8 runs/arm)** | — | **`$13.621`** | **`$12.900`** | **`-5.3%`** | **`2,519.4s`** | **`4,276.9s`** | **`+69.8%`** | — | — | — | **`44/44`** / **`43/44`** |
+
+*\*`t3 podium-r1` passed all 5 functional, typecheck, test, lint, and external behavior checks; only `git_clean_commit` failed because Opus dropped the final commit handoff and exited with uncommitted changes.*
+
+#### Per-Model Totals (Across All 8 Runs per Arm)
+
+| Arm | Model | Cost | Output Tokens | Cache Create | Cache Read |
+| --- | --- | --- | --- | --- | --- |
+| Plain Opus | `claude-opus-5-6` | `$13.619` | `179,637` | `1,021,931` | `9,249,613` |
+| Plain Opus | `claude-haiku-5-5` | `$0.003` | `163` | `0` | `0` |
+| Podium | `claude-opus-5-6` | `$6.866` | `68,413` | `573,238` | `4,558,420` |
+| Podium | `claude-sonnet-5-6` | `$5.402` | `195,178` | `891,841` | `12,199,487` |
+| Podium | `claude-haiku-5-5` | `$0.632` | `160,064` | `708,941` | `9,801,987` |
+
+#### Gate Verdict & Key Findings
+
+- **Quality floor:** **FAIL** (`43/44` vs. `44/44` due to the dropped final commit handoff in `t3 podium-r1`; code/test/lint checks tied at `36/36`).
+- **Path 1 — Cost (`≤ -25%`):** **FAIL** (`-5.3%` overall; cutting Opus spend in half `$13.62 → $6.87` was offset by `$5.40` in Sonnet cold-cache reads/retries + `$0.63` in Haiku exploration under the 2× Opus/Sonnet price ratio).
+- **Path 2 — Speed or Context (cost cap `≤ +10%` passed at `-5.3%`):**
+  - **Speed (`≤ -20%` total & faster on most tasks):** **FAIL** (`+69.8%` slower overall; slower on 4/4 tasks by `+55%` to `+77%` due to serial `Explore` → Opus → Sonnet → Opus review → Sonnet commit handoffs).
+  - **Context compaction:** **UNTESTED** (`0` compactions on both arms; plain Opus peaked at `214k` vs. the `~367k` auto-compact threshold, though Podium reduced Opus peak context by `39%–51%` on the two long monorepo tasks).
+- **When to revisit Phase 1:** Only if the Opus-to-executor price spread widens substantially beyond 2×, or if a chained multi-turn eval proves avoiding auto-compaction outweighs `+65%` wall-clock latency in long interactive sessions.
 
 ---
 
@@ -406,4 +443,6 @@ Using `claude --plugin-dir /Users/bernat/Projects/thisisbernat/podium`:
 - **`Explore` model & tools:** Built-in `Explore` inherits Opus unless `model: "haiku"` is passed explicitly; on `2.1.357` it has `Bash` with no `Grep`/`Glob` and is read-only only by instruction. We still prefer it over a custom `scout` to avoid shipping an extra always-loaded custom subagent description.
 - **Ignored frontmatter in plugin agents:** `permissionMode` is ignored on plugin subagents; rely on session `defaultMode` (`auto` in `~/.claude/settings.json`) and root `hooks/hooks.json`.
 - **30-day session pruning:** Refresh mtime on `SessionStart` (`touch`) so resumed long-lived sessions don't lose their override.
-- **Cost economics:** Opus 5.6 vs. Sonnet 5.6 is a ~2× ratio—run Phase 0 first to confirm real net savings or quality wins before building Phase 1.
+- **`Bash`-first file editing on `2.1.357` (verified in Phase 0):** Across all 16 eval runs, both Opus 5.6 and Sonnet 5.6 performed 100% of file reads and edits through `Bash` (Python scripts/heredocs) with zero `Edit`/`Write` tool calls. If Phase 1 is ever built, `guard-main.sh` matching `Edit|Write|NotebookEdit` alone will rarely fire; `protocol.md` carries the real boundary (and achieved 100% delegation compliance across all 8 Podium runs without a hook).
+- **Handoff drop risk (verified in Phase 0):** In `t3 podium-r1`, Opus reviewed a passing diff and exited without sending the final commit `SendMessage`, leaving uncommitted files (`git_clean_commit` failed despite 5/5 code checks passing).
+- **Cost & latency economics (measured in Phase 0):** At the 2× Opus 5.6 / Sonnet 5.6 price ratio, Podium saved only `5.3%` overall (`$12.90` vs. `$13.62`) while running `69.8%` slower (`4,277s` vs. `2,519s`), because Sonnet's cold-cache reads and extra turns (`$5.40`) plus Haiku exploration (`$0.63`) ate ~90% of the `$6.75` Opus savings. Main-thread peak context dropped `39%–51%` on large monorepo tasks, which remains the only verified benefit.
